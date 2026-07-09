@@ -144,6 +144,7 @@ fun PlayerScreen(
     val uiState by viewModel.uiState.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+
     val containerFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
     val progressBarFocusRequester = remember { FocusRequester() }
@@ -154,6 +155,7 @@ fun PlayerScreen(
     val streamInfoFocusRequester = remember { FocusRequester() }
     var skipButtonActuallyVisible by remember { mutableStateOf(false) }
     var restoreStreamInfoFocus by remember { mutableStateOf(false) }
+    var showLocalAudioPicker by remember { mutableStateOf(false) }
     val nextEpisodeFocusRequester = remember { FocusRequester() }
     var subtitleDelayAutoSyncFocused by remember { mutableStateOf(false) }
     var subtitleTimingConsumeNextConfirmKeyUp by remember { mutableStateOf(false) }
@@ -404,8 +406,10 @@ fun PlayerScreen(
         uiState.showSubtitleOverlay,
         uiState.showSpeedDialog,
         shouldConfirmNextEpisodeOnEnd,
+        showLocalAudioPicker,
     ) {
         if (shouldConfirmNextEpisodeOnEnd) return@LaunchedEffect
+        if (showLocalAudioPicker) return@LaunchedEffect
         if (uiState.showControls && !uiState.showEpisodesPanel && !uiState.showSourcesPanel &&
             !uiState.showAudioOverlay && !uiState.showSubtitleOverlay &&
             !uiState.showSubtitleStylePanel && !uiState.showSubtitleDelayOverlay &&
@@ -1212,6 +1216,7 @@ fun PlayerScreen(
             visible = uiState.showAudioOverlay,
             tracks = uiState.audioTracks,
             selectedIndex = uiState.selectedAudioTrackIndex,
+            localAudioUri = uiState.localAudioUri,
             audioDelayMs = uiState.audioDelayMs,
             audioAmplificationDb = uiState.audioAmplificationDb,
             isAmplificationAvailable = uiState.isAudioAmplificationAvailable,
@@ -1227,11 +1232,39 @@ fun PlayerScreen(
             onCenterMixLevelChange = {
                 viewModel.onEvent(PlayerEvent.OnSetCenterMixLevelDb(it))
             },
+            onLocalAudioPicked = {
+                showLocalAudioPicker = true
+                // Dismiss the underlying audio overlay so D-pad focus is exclusive to the picker.
+                viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay)
+            },
+            onRemoveLocalAudio = {
+                viewModel.onEvent(PlayerEvent.OnRemoveLocalAudio)
+            },
             onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay) },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.6f)
         )
+
+        // Internal local-audio file picker (fallback when no SAF picker app exists)
+        if (showLocalAudioPicker) {
+            BackHandler { showLocalAudioPicker = false }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .zIndex(3f)
+            ) {
+                LocalAudioPickerScreen(
+                    context = context,
+                    onPicked = {
+                        showLocalAudioPicker = false
+                        viewModel.onEvent(PlayerEvent.OnLocalAudioPicked(it))
+                    },
+                    onDismiss = { showLocalAudioPicker = false }
+                )
+            }
+        }
 
         SubtitleSelectionOverlay(
             visible = uiState.showSubtitleOverlay,

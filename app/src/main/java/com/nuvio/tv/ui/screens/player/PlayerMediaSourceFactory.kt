@@ -12,6 +12,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -22,6 +24,7 @@ import com.nuvio.tv.NuvioApplication
 import com.nuvio.tv.core.network.IPv4FirstDns
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.VodCacheSizeMode
+import android.util.Log
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -104,7 +107,8 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         responseHeaders: Map<String, String> = emptyMap(),
         mimeTypeOverride: String? = null,
         audioDelayUsProvider: (() -> Long)? = null,
-        mediaMetadata: androidx.media3.common.MediaMetadata? = null
+        mediaMetadata: androidx.media3.common.MediaMetadata? = null,
+        localAudioUri: String? = null
     ): MediaSource {
         val sanitizedHeaders = sanitizeHeaders(headers)
         val httpDataSourceFactory = PlayerPlaybackNetworking.createDataSourceFactory(context, sanitizedHeaders)
@@ -186,8 +190,20 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
 
         // Sidecar subtitles are more reliable through DefaultMediaSourceFactory.
         if (subtitleConfigurations.isNotEmpty()) {
+            val baseSource = defaultFactory.createMediaSource(mediaItem)
+            val mediaSource = if (!localAudioUri.isNullOrBlank()) {
+                val audioMediaItem = MediaItem.Builder().setUri(localAudioUri).build()
+                val rawAudioSource = defaultFactory.createMediaSource(audioMediaItem)
+                val audioSource = SeekFakingMediaSource(rawAudioSource, audioDelayUsProvider ?: { 0L })
+                val scheme = runCatching { Uri.parse(localAudioUri).scheme }.getOrNull()
+                LocalAudioLogFile.log(context, "MERGE subtitle-branch uri=$localAudioUri scheme=$scheme isHls=$isHls")
+                Log.d("NuvioLocalAudio", "MERGE uri=$localAudioUri scheme=$scheme isHls=$isHls isDash=$isDash")
+                MergingMediaSource(baseSource, audioSource)
+            } else {
+                baseSource
+            }
             return wrapAudioDelay(
-                mediaSource = defaultFactory.createMediaSource(mediaItem),
+                mediaSource = mediaSource,
                 audioDelayUsProvider = audioDelayUsProvider
             )
         }
@@ -202,7 +218,20 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
                 .createMediaSource(mediaItem)
             else -> defaultFactory.createMediaSource(mediaItem)
         }
-        return wrapAudioDelay(mediaSource = mediaSource, audioDelayUsProvider = audioDelayUsProvider)
+
+        val finalMediaSource = if (!localAudioUri.isNullOrBlank()) {
+            val audioMediaItem = MediaItem.Builder().setUri(localAudioUri).build()
+            val rawAudioSource = defaultFactory.createMediaSource(audioMediaItem)
+            val audioSource = SeekFakingMediaSource(rawAudioSource, audioDelayUsProvider ?: { 0L })
+            val scheme = runCatching { Uri.parse(localAudioUri).scheme }.getOrNull()
+            LocalAudioLogFile.log(context, "MERGE main-branch uri=$localAudioUri scheme=$scheme isHls=$isHls")
+            Log.d("NuvioLocalAudio", "MERGE uri=$localAudioUri scheme=$scheme isHls=$isHls isDash=$isDash")
+            MergingMediaSource(mediaSource, audioSource)
+        } else {
+            mediaSource
+        }
+
+        return wrapAudioDelay(mediaSource = finalMediaSource, audioDelayUsProvider = audioDelayUsProvider)
     }
 
     fun shutdown() = Unit
@@ -597,10 +626,179 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
             }
         }
 
+
         private val DELIMITED_M3U8_PATTERN = Regex("(^|[=/_.?&-])(m3u8|m3u)($|[=/_.?&-])")
         private val PLAYLIST_HLS_PATTERN = Regex("/(playlist|hls|manifest|master)/(?!stream$|list$|info$|details$)[a-zA-Z0-9_-]+$")
         private val DELIMITED_MPD_PATTERN = Regex("(^|[=/_.?&-])mpd($|[=/_.?&-])")
         private val DELIMITED_SS_PATTERN = Regex("(^|[=/_.?&-])(ism|isml)($|[=/_.?&-])")
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        private class SeekFakingSampleStream(
+            val delegate: androidx.media3.exoplayer.source.SampleStream,
+            private val audioDelayUsProvider: () -> Long,
+        ) : androidx.media3.exoplayer.source.SampleStream {
+            override fun isReady(): Boolean = delegate.isReady()
+
+            override fun maybeThrowError() {
+                delegate.maybeThrowError()
+            }
+
+            override fun readData(
+                formatHolder: androidx.media3.exoplayer.FormatHolder,
+                buffer: androidx.media3.decoder.DecoderInputBuffer,
+                readFlags: Int
+            ): Int {
+                val result = delegate.readData(formatHolder, buffer, readFlags)
+                if (result == androidx.media3.common.C.RESULT_BUFFER_READ) {
+                    buffer.timeUs = buffer.timeUs + audioDelayUsProvider()
+                }
+                return result
+            }
+
+            override fun skipData(positionUs: Long): Int {
+                val delayUs = audioDelayUsProvider()
+                val adjustedPositionUs = (positionUs - delayUs).coerceAtLeast(0L)
+                return delegate.skipData(adjustedPositionUs)
+            }
+        }
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        private class SeekFakingMediaPeriod(
+            val delegate: androidx.media3.exoplayer.source.MediaPeriod,
+            private val audioDelayUsProvider: () -> Long,
+        ) : androidx.media3.exoplayer.source.MediaPeriod {
+            override fun prepare(callback: androidx.media3.exoplayer.source.MediaPeriod.Callback, positionUs: Long) {
+                val delayUs = audioDelayUsProvider()
+                val adjustedPositionUs = (positionUs - delayUs).coerceAtLeast(0L)
+                delegate.prepare(object : androidx.media3.exoplayer.source.MediaPeriod.Callback {
+                    override fun onPrepared(mediaPeriod: androidx.media3.exoplayer.source.MediaPeriod) {
+                        callback.onPrepared(this@SeekFakingMediaPeriod)
+                    }
+
+                    override fun onContinueLoadingRequested(source: androidx.media3.exoplayer.source.MediaPeriod) {
+                        callback.onContinueLoadingRequested(this@SeekFakingMediaPeriod)
+                    }
+                }, adjustedPositionUs)
+            }
+
+            override fun maybeThrowPrepareError() {
+                delegate.maybeThrowPrepareError()
+            }
+
+            override fun getTrackGroups(): androidx.media3.exoplayer.source.TrackGroupArray {
+                return delegate.trackGroups
+            }
+
+            override fun getStreamKeys(trackSelections: List<androidx.media3.exoplayer.trackselection.ExoTrackSelection>): List<androidx.media3.common.StreamKey> {
+                return delegate.getStreamKeys(trackSelections)
+            }
+
+            override fun selectTracks(
+                selections: Array<out androidx.media3.exoplayer.trackselection.ExoTrackSelection?>,
+                mayRetainStreamFlags: BooleanArray,
+                streams: Array<out androidx.media3.exoplayer.source.SampleStream?>,
+                streamResetFlags: BooleanArray,
+                positionUs: Long
+            ): Long {
+                val delegateStreams = arrayOfNulls<androidx.media3.exoplayer.source.SampleStream>(streams.size)
+                for (i in streams.indices) {
+                    val s = streams[i]
+                    if (s is SeekFakingSampleStream) {
+                        delegateStreams[i] = s.delegate
+                    } else {
+                        delegateStreams[i] = s
+                    }
+                }
+
+                val delayUs = audioDelayUsProvider()
+                val adjustedPositionUs = (positionUs - delayUs).coerceAtLeast(0L)
+                val selectPositionUs = delegate.selectTracks(selections, mayRetainStreamFlags, delegateStreams, streamResetFlags, adjustedPositionUs)
+
+                val streamsCast = streams as Array<androidx.media3.exoplayer.source.SampleStream?>
+                for (i in delegateStreams.indices) {
+                    val ds = delegateStreams[i]
+                    if (ds != null) {
+                        streamsCast[i] = SeekFakingSampleStream(ds, audioDelayUsProvider)
+                    } else {
+                        streamsCast[i] = null
+                    }
+                }
+
+                return selectPositionUs + delayUs
+            }
+
+            override fun discardBuffer(positionUs: Long, toKeyframe: Boolean) {
+                val delayUs = audioDelayUsProvider()
+                val adjustedPositionUs = (positionUs - delayUs).coerceAtLeast(0L)
+                delegate.discardBuffer(adjustedPositionUs, toKeyframe)
+            }
+
+            override fun readDiscontinuity(): Long {
+                val disc = delegate.readDiscontinuity()
+                if (disc == androidx.media3.common.C.TIME_UNSET) return disc
+                return disc + audioDelayUsProvider()
+            }
+
+            override fun seekToUs(positionUs: Long): Long {
+                val delayUs = audioDelayUsProvider()
+                val adjustedPositionUs = (positionUs - delayUs).coerceAtLeast(0L)
+                delegate.seekToUs(adjustedPositionUs)
+                return positionUs
+            }
+
+            override fun getAdjustedSeekPositionUs(positionUs: Long, seekParameters: androidx.media3.exoplayer.SeekParameters): Long {
+                val delayUs = audioDelayUsProvider()
+                val adjustedPositionUs = (positionUs - delayUs).coerceAtLeast(0L)
+                val adjustedResult = delegate.getAdjustedSeekPositionUs(adjustedPositionUs, seekParameters)
+                return adjustedResult + delayUs
+            }
+
+            override fun getBufferedPositionUs(): Long {
+                val buffered = delegate.bufferedPositionUs
+                if (buffered == androidx.media3.common.C.TIME_END_OF_SOURCE) return buffered
+                return buffered + audioDelayUsProvider()
+            }
+
+            override fun getNextLoadPositionUs(): Long {
+                val nextLoad = delegate.nextLoadPositionUs
+                if (nextLoad == androidx.media3.common.C.TIME_END_OF_SOURCE) return nextLoad
+                return nextLoad + audioDelayUsProvider()
+            }
+
+            override fun continueLoading(loadingInfo: androidx.media3.exoplayer.LoadingInfo): Boolean {
+                return delegate.continueLoading(loadingInfo)
+            }
+
+            override fun isLoading(): Boolean {
+                return delegate.isLoading
+            }
+
+            override fun reevaluateBuffer(positionUs: Long) {
+                val delayUs = audioDelayUsProvider()
+                val adjustedPositionUs = (positionUs - delayUs).coerceAtLeast(0L)
+                delegate.reevaluateBuffer(adjustedPositionUs)
+            }
+        }
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        private class SeekFakingMediaSource(
+            delegate: androidx.media3.exoplayer.source.MediaSource,
+            private val audioDelayUsProvider: () -> Long,
+        ) : androidx.media3.exoplayer.source.WrappingMediaSource(delegate) {
+            override fun createPeriod(
+                id: androidx.media3.exoplayer.source.MediaSource.MediaPeriodId,
+                allocator: androidx.media3.exoplayer.upstream.Allocator,
+                startPositionUs: Long
+            ): androidx.media3.exoplayer.source.MediaPeriod {
+                val originalPeriod = super.createPeriod(id, allocator, startPositionUs)
+                return SeekFakingMediaPeriod(originalPeriod, audioDelayUsProvider)
+            }
+
+            override fun releasePeriod(mediaPeriod: androidx.media3.exoplayer.source.MediaPeriod) {
+                val original = (mediaPeriod as? SeekFakingMediaPeriod)?.delegate ?: mediaPeriod
+                super.releasePeriod(original)
+            }
+        }
 
         /**
          * Extracts `user:password` from a URL's userinfo component and converts it

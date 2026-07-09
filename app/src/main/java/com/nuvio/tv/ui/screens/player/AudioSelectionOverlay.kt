@@ -57,6 +57,7 @@ internal fun AudioSelectionOverlay(
     visible: Boolean,
     tracks: List<TrackInfo>,
     selectedIndex: Int,
+    localAudioUri: String?,
     audioDelayMs: Int,
     audioAmplificationDb: Int,
     isAmplificationAvailable: Boolean,
@@ -68,10 +69,13 @@ internal fun AudioSelectionOverlay(
     onAmplificationChange: (Int) -> Unit,
     onCenterMixLevelChange: (Int) -> Unit,
     onPersistAmplificationChange: (Boolean) -> Unit,
+    onLocalAudioPicked: () -> Unit,
+    onRemoveLocalAudio: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tracksFocusRequester = remember { FocusRequester() }
+    val localAudioFocusRequester = remember { FocusRequester() }
     val delayMinusFocusRequester = remember { FocusRequester() }
     val delayPlusFocusRequester = remember { FocusRequester() }
     val ampMinusFocusRequester = remember { FocusRequester() }
@@ -98,7 +102,10 @@ internal fun AudioSelectionOverlay(
     LaunchedEffect(visible, tracks, selectedIndex) {
         if (!visible) return@LaunchedEffect
 
-        if (tracks.isNotEmpty()) {
+        if (localAudioUri != null) {
+            delay(120)
+            runCatching { localAudioFocusRequester.requestFocus() }
+        } else if (tracks.isNotEmpty()) {
             val selectedListIndex = tracks.indexOfFirst { it.index == selectedIndex }.takeIf { it >= 0 } ?: 0
             listState.scrollToItem(selectedListIndex)
             delay(120)
@@ -174,6 +181,92 @@ internal fun AudioSelectionOverlay(
                 modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm)
             ) {
                 Column(modifier = Modifier.width(444.dp)) {
+                    if (localAudioUri == null) {
+                        Card(
+                            onClick = onLocalAudioPicked,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .focusRequester(localAudioFocusRequester)
+                                .focusProperties { right = delayMinusFocusRequester },
+                            colors = CardDefaults.colors(
+                                containerColor = Color.Transparent,
+                                focusedContainerColor = Color.Transparent
+                            ),
+                            shape = CardDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md)),
+                            border = CardDefaults.border(
+                                border = Border(
+                                    border = BorderStroke(NuvioTheme.spacing.xxs, Color.Transparent),
+                                    shape = RoundedCornerShape(NuvioTheme.radii.md)
+                                ),
+                                focusedBorder = Border(
+                                    border = BorderStroke(NuvioTheme.spacing.xxs, NuvioTheme.colors.FocusRing),
+                                    shape = RoundedCornerShape(NuvioTheme.radii.md)
+                                )
+                            ),
+                            scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = NuvioTheme.spacing.md, vertical = NuvioTheme.spacing.sm),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.player_load_local_audio),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    } else {
+                        Card(
+                            onClick = onRemoveLocalAudio,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .focusRequester(localAudioFocusRequester)
+                                .focusProperties { right = delayMinusFocusRequester },
+                            colors = CardDefaults.colors(
+                                containerColor = NuvioTheme.colors.Secondary,
+                                focusedContainerColor = NuvioTheme.colors.Secondary
+                            ),
+                            shape = CardDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md)),
+                            border = CardDefaults.border(
+                                border = Border(
+                                    border = BorderStroke(NuvioTheme.spacing.xxs, Color.Transparent),
+                                    shape = RoundedCornerShape(NuvioTheme.radii.md)
+                                ),
+                                focusedBorder = Border(
+                                    border = BorderStroke(NuvioTheme.spacing.xxs, NuvioTheme.colors.FocusRing),
+                                    shape = RoundedCornerShape(NuvioTheme.radii.md)
+                                )
+                            ),
+                            scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = NuvioTheme.spacing.md, vertical = NuvioTheme.spacing.sm),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)) {
+                                    Text(
+                                        text = stringResource(R.string.player_local_audio_active),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = NuvioTheme.colors.OnSecondary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.player_remove_local_audio),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NuvioTheme.colors.OnSecondary.copy(alpha = 0.82f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     AudioTracksContent(
                         tracks = tracks,
                         selectedIndex = selectedIndex,
@@ -207,7 +300,7 @@ internal fun AudioSelectionOverlay(
                         centerMinusFocusRequester = centerMinusFocusRequester,
                         centerPlusFocusRequester = centerPlusFocusRequester,
                         persistFocusRequester = persistFocusRequester,
-                        leftFocusRequester = tracksFocusRequester,
+                        leftFocusRequester = localAudioFocusRequester,
                         onAudioDelayChange = onAudioDelayChange,
                         onAmplificationChange = { nextDb, focusTarget ->
                             pendingControlFocusTarget = focusTarget

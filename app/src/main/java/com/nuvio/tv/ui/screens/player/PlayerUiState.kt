@@ -95,6 +95,7 @@ data class PlayerUiState(
     val selectedAudioTrackIndex: Int = -1,
     val selectedSubtitleTrackIndex: Int = -1,
     val audioDelayMs: Int = 0,
+    val localAudioUri: String? = null,
     val audioAmplificationDb: Int = 0,
     val isAudioAmplificationAvailable: Boolean = false,
     val persistAudioAmplification: Boolean = false,
@@ -331,6 +332,9 @@ sealed class PlayerEvent {
     data object OnShowStreamInfo : PlayerEvent()
     data object OnDismissStreamInfo : PlayerEvent()
     data object OnToggleTorrentStats : PlayerEvent()
+    data class OnLocalAudioPicked(val uri: String) : PlayerEvent()
+    data object OnRemoveLocalAudio : PlayerEvent()
+    data class OnShowError(val message: String) : PlayerEvent()
 }
 
 data class ParentalWarning(

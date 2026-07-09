@@ -1414,11 +1414,51 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
         PlayerEvent.OnReportPlaybackIssue -> {
             submitPlaybackIssueReport()
         }
+        is PlayerEvent.OnLocalAudioPicked -> {
+            localAudioUri = event.uri
+            LocalAudioLogFile.log(context, "local audio picked uri=$localAudioUri")
+            val pickedUri = Uri.parse(event.uri)
+            // Persistable grants only apply to SAF (content://) URIs from OpenDocument.
+            // Direct file:// URIs need no grant and would throw here.
+            if (pickedUri.scheme == "content") {
+                try {
+                    val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    context.contentResolver.takePersistableUriPermission(pickedUri, flags)
+                } catch (e: Exception) {
+                    LocalAudioLogFile.log(context, "failed to take persistable URI permission error=${e.message}")
+                }
+            }
+            _uiState.update { it.copy(localAudioUri = event.uri) }
+            val currentPos = currentPlaybackPositionMs() ?: 0L
+            releasePlayer()
+            initializePlayer(
+                url = currentStreamUrl,
+                headers = currentHeaders,
+                startPaused = false
+            )
+            seekPlaybackTo(currentPos, SeekParameters.CLOSEST_SYNC)
+        }
+        PlayerEvent.OnRemoveLocalAudio -> {
+            LocalAudioLogFile.log(context, "local audio removed")
+            localAudioUri = null
+            _uiState.update { it.copy(localAudioUri = null) }
+            val currentPos = currentPlaybackPositionMs() ?: 0L
+            releasePlayer()
+            initializePlayer(
+                url = currentStreamUrl,
+                headers = currentHeaders,
+                startPaused = false
+            )
+            seekPlaybackTo(currentPos, SeekParameters.CLOSEST_SYNC)
+        }
         PlayerEvent.OnParentalGuideHide -> {
             _uiState.update { it.copy(showParentalGuide = false) }
         }
         PlayerEvent.OnToggleTorrentStats -> {
             _uiState.update { it.copy(showTorrentStats = !it.showTorrentStats) }
+        }
+        is PlayerEvent.OnShowError -> {
+            _uiState.update { it.copy(error = event.message) }
         }
         is PlayerEvent.OnShowDisplayModeInfo -> {
             _uiState.update {

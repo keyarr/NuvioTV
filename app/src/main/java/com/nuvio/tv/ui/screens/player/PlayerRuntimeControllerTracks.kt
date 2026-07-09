@@ -7,6 +7,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.Util
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.player.FrameRateUtils
@@ -1929,4 +1930,43 @@ internal fun PlayerRuntimeController.applySubtitlePreferences(preferred: String,
 
         player.trackSelectionParameters = builder.build()
     }
+}
+
+/**
+ * When an external local audio track is merged via MergingMediaSource, ExoPlayer
+ * defaults to selecting the stream's *original* audio track. To actually play the
+ * external track we must override the selection: pick the LAST audio group (the
+ * merged-in external source) and deselect the internal ones.
+ */
+internal fun PlayerRuntimeController.forceLocalAudioOverride(): Boolean {
+    val player = _exoPlayer ?: return false
+    val url = localAudioUri
+    if (url.isNullOrBlank()) return false
+    val audioGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+    if (audioGroups.isEmpty()) return false
+
+    val logInfo = audioGroups.mapIndexed { idx, g ->
+        "idx=$idx selected=${g.isSelected} label=${g.mediaTrackGroup.getFormat(0).label} id=${g.mediaTrackGroup.getFormat(0).id}"
+    }.joinToString("; ")
+    LocalAudioLogFile.log(context, "forceLocalAudioOverride uri=$url audioGroups=$logInfo")
+
+    val localGroup = audioGroups.last()
+    if (localGroup.isSelected) {
+        LocalAudioLogFile.log(context, "forceLocalAudioOverride: local already selected")
+        return true
+    }
+    val builder = player.trackSelectionParameters.buildUpon()
+    for (g in audioGroups) {
+        if (g === localGroup) {
+            builder.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, listOf(0)))
+        } else {
+            builder.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, emptyList()))
+        }
+    }
+    player.trackSelectionParameters = builder.build()
+    val applied = player.currentTracks.groups
+        .filter { it.type == C.TRACK_TYPE_AUDIO }
+        .lastOrNull()?.isSelected == true
+    LocalAudioLogFile.log(context, "forceLocalAudioOverride: applied local selected=$applied")
+    return applied
 }

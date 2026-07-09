@@ -509,6 +509,7 @@ class PlayerRuntimeController(
     internal var torrentStateObserverJob: Job? = null
     internal var isTorrentStream: Boolean = navigationArgs.infoHash != null && !initialStreamUrl.startsWith("http")
     internal var currentInfoHash: String? = navigationArgs.infoHash
+    internal var localAudioUri: String? = null
     internal var currentFileIdx: Int? = navigationArgs.fileIdx
     internal var currentTorrentSources: List<String>? =
         navigationArgs.sourcesJson?.let { raw ->

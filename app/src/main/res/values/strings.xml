@@ -2823,4 +2823,13 @@
     <string name="stream_test_video_bitrate">Average Video Bitrate: %1$s</string>
     <string name="stream_test_error_connection">Connection failed. The last played stream link may have expired or is unreachable. Please play the video again and retry.</string>
 
+    <string name="player_load_local_audio">Load local audio track</string>
+    <string name="player_local_audio_active">Local audio active</string>
+    <string name="player_remove_local_audio">Remove local audio</string>
+    <string name="player_local_audio_delay">Local audio delay</string>
+<string name="player_no_file_manager">No file manager app is available to select files on this device.</string>
+    <string name="player_local_audio_picker_title">Select local audio file</string>
+    <string name="player_local_audio_picker_empty">No audio files found on this device.</string>
+    <string name="player_local_audio_picker_cancel">Cancel</string>
+    <string name="player_local_audio_permission_required">Storage permission is required to list audio files. Grant it in Settings, then reopen this screen.</string>
 </resources>

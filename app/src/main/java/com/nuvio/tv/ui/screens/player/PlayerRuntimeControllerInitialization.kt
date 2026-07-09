@@ -587,6 +587,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
                 AdaptiveTrackSelection.DEFAULT_BANDWIDTH_FRACTION
             )
+            val trackCtx = context
             trackSelector = object : DefaultTrackSelector(context, adaptiveTrackSelectionFactory) {
                 override fun selectAllTracks(
                     mappedTrackInfo: MappedTrackInfo,
@@ -639,12 +640,23 @@ internal fun PlayerRuntimeController.initializePlayer(
                             }
                         }
                     }
-                    return super.selectAllTracks(
+                    val result = super.selectAllTracks(
                         mappedTrackInfo,
                         rendererFormatSupports,
                         rendererMixedMimeTypeAdaptationSupports,
                         params
                     )
+                    for (r in result.indices) {
+                        val def = result[r]
+                        if (def != null) {
+                            val type = runCatching { mappedTrackInfo.getRendererType(r) }.getOrNull()
+                            val fmt = runCatching { def.tracks.firstOrNull()?.let { def.group.getFormat(it) } }.getOrNull()
+                            val info = "renderer=$r type=$type groups=${def.group.length} tracks=[${def.tracks.joinToString(",")}] mime=${fmt?.sampleMimeType} lang=${fmt?.language}"
+                            LocalAudioLogFile.log(trackCtx, "TRACKSELECT $info")
+                            Log.d("NuvioTrackSelector", "TRACKSELECT $info")
+                        }
+                    }
+                    return result
                 }
             }.apply {
                 setParameters(buildUponParameters().setAllowInvalidateSelectionsOnRendererCapabilitiesChange(true))
@@ -920,7 +932,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                     responseHeaders = currentStreamResponseHeaders,
                     mimeTypeOverride = currentStreamMimeType,
                     audioDelayUsProvider = audioDelayUs::get,
-                    mediaMetadata = buildMediaSessionMetadata()
+                    mediaMetadata = buildMediaSessionMetadata(),
+                    localAudioUri = localAudioUri
                 )
 
                 if (initialResumePosition > 0L) {
@@ -1030,6 +1043,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                         }
 
                         if (playbackState == Player.STATE_READY) {
+                            // Force the merged-in local audio track on first ready.
+                            if (!localAudioUri.isNullOrBlank()) {
+                                forceLocalAudioOverride()
+                            }
                             if (pendingSeekTelemetryRequestedAtMs > 0L && pendingSeekTelemetryReadyAtMs <= 0L) {
                                 val latencyMs = (System.currentTimeMillis() - pendingSeekTelemetryRequestedAtMs).coerceAtLeast(0L)
                                 pendingSeekTelemetryReadyAtMs = System.currentTimeMillis()
@@ -1149,6 +1166,11 @@ internal fun PlayerRuntimeController.initializePlayer(
 
                     override fun onTracksChanged(tracks: Tracks) {
                         updateAvailableTracks(tracks)
+                        // When a local audio track is merged in, force-select it;
+                        // ExoPlayer otherwise keeps the stream's original audio.
+                        if (!localAudioUri.isNullOrBlank()) {
+                            forceLocalAudioOverride()
+                        }
                     }
 
                     override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
